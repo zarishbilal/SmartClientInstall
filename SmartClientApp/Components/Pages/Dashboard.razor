@@ -1,0 +1,711 @@
+﻿@page "/dashboard"
+@rendermode InteractiveServer
+
+@* ── Injected services (DI from Program.cs) ── *@
+@inject SmartClientApp.Services.SessionState SessionState
+@inject SmartClientApp.Data.DapperContext DapperContext
+@inject SmartClientApp.Services.PackageService PackageService
+@inject SmartClientApp.Services.PrinterService PrinterService
+@inject NavigationManager NavigationManager
+@inject IJSRuntime JSRuntime
+
+@using Dapper
+@using SmartClientApp.Models
+@using SmartClientApp.Services
+@using Microsoft.AspNetCore.Components.Forms
+
+<div class="dashboard-wrapper">
+
+    @* ── Auth guard: same pattern as other pages ── *@
+    @if (!SessionState.IsAuthenticated || SessionState.IsExpired)
+    {
+        <div class="auth-card">
+            <h2>Session Expired</h2>
+            <p>Please <a href="/login">log in</a> again.</p>
+        </div>
+    }
+    else
+    {
+        <!-- HEADER -->
+        <div class="dashboard-header">
+            <div>
+                <h1>Dashboard</h1>
+                <p class="subtitle">Manage your notes, packages, and printer files</p>
+            </div>
+
+            <div class="user-card">
+                <div class="avatar">
+                    @SessionState.TechEmail.Substring(0, 1).ToUpper()
+                </div>
+                <div>
+                    <strong>@SessionState.TechEmail</strong>
+                    
+                </div>
+                <button class="logout-btn" @onclick="Logout">Logout</button>
+            </div>
+        </div>
+
+        <!-- TABS -->
+        <div class="tabs">
+            @* <button class="tab @(activeTab == "notes" ? "selected" : "")"
+                    @onclick='() => activeTab = "notes"'>
+                📝 Notes
+            </button> *@
+
+            <button class="tab @(activeTab == "packages" ? "selected" : "")"
+                    @onclick="SwitchToPackages">
+                📦 Packages
+            </button>
+
+            @* Printers tab loads folder list from PrinterService on first open ── *@
+            <button class="tab @(activeTab == "printers" ? "selected" : "")"
+                    @onclick="SwitchToPrinters">
+                🖨️ Printers
+            </button>
+        </div>
+
+        <!-- ═══════════════════ NOTES TAB ═══════════════════ -->
+        @if (activeTab == "notes")
+        {
+            <div class="section-card">
+                <div class="section-title">
+                    <h2>My Notes</h2>
+                </div>
+
+                @if (notes.Count == 0)
+                {
+                    <div class="empty">No notes yet</div>
+                }
+                else
+                {
+                    <div class="notes-grid">
+                        @foreach (var note in notes)
+                        {
+                            <div class="note-card">
+                                <p>@note.Content</p>
+                                <small>@note.CreatedAt.ToLocalTime()</small>
+                            </div>
+                        }
+                    </div>
+                }
+
+                <div class="add-note">
+                    <h3>Add Note</h3>
+                    <textarea @bind="newNote" placeholder="Write something..." rows="4"></textarea>
+                    <button class="primary-btn" @onclick="AddNote">Save Note</button>
+
+                    @if (!string.IsNullOrEmpty(noteMessage))
+                    {
+                        <p class="success-msg">@noteMessage</p>
+                    }
+                </div>
+            </div>
+        }
+
+        <!-- ═══════════════════ PACKAGES TAB ═══════════════════ -->
+        @if (activeTab == "packages")
+        {
+            <div class="section-card">
+                <div class="package-header">
+                    <h2>My Packages</h2>
+                    <a href="/packages/create" class="primary-btn">
+                        + New Package
+                    </a>
+
+                </div>
+
+                @if (packagesLoading)
+                {
+                    <div class="loading">Loading packages...</div>
+                }
+                else if (packages.Count == 0)
+                {
+                    <div class="empty">No packages created yet</div>
+                }
+                else
+                {
+                    <div class="packages-grid">
+                        @foreach (var pkg in packages)
+                        {
+                            <div class="package-card">
+                                <div class="package-icon">📦</div>
+                                <div class="package-info">
+                                    <h3>@pkg.Name</h3>
+                                    <p>@pkg.SiteCount site(s)</p>
+                                    <small>
+                                        Created @pkg.CreatedAt.ToLocalTime()
+                                        <br />
+                                        @if (pkg.ExpiresAt < DateTime.UtcNow)
+                                        {
+                                            <span class="expired">Expired</span>
+                                        }
+                                        else
+                                        {
+                                            <span>Expires @pkg.ExpiresAt.ToLocalTime()</span>
+                                        }
+                                    </small>
+                                </div>
+                                <div class="actions">
+                                    @if (pkg.ExpiresAt >= DateTime.UtcNow)
+                                    {
+                                        <button class="download-btn"
+                                                @onclick="() => DownloadPackage(pkg)">
+                                            Download
+                                        </button>
+                                    }
+                                    <button class="delete-btn"
+                                            @onclick="() => DeletePackageAsync(pkg.Id)">
+                                        Delete
+                                    </button>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+
+                @if (!string.IsNullOrEmpty(pkgMessage))
+                {
+                    <p class="@pkgMessageCss">@pkgMessage</p>
+                }
+            </div>
+        }
+
+        <!-- ═══════════════════ PRINTERS TAB ═══════════════════ -->
+        @if (activeTab == "printers")
+        {
+            <div class="section-card">
+
+                @* ── VIEW 1: Folder list (no folder selected) ── *@
+                @if (selectedPrinterFolderId is null)
+                {
+                    <div class="package-header">
+                        <h2>Printer Folders</h2>
+                        <button class="primary-btn" @onclick="ToggleUploadForm">
+                            @(showPrinterUploadForm ? "Cancel" : "+ Upload Folder")
+                        </button>
+                    </div>
+
+                    <p class="subtitle" style="margin-bottom:1rem;">
+                        Upload a named folder once, then download only the files you need on any computer.
+                    </p>
+
+                    @* ── Upload form: name + multiple files via InputFile ── *@
+                    @if (showPrinterUploadForm)
+                    {
+                        <div class="add-note" style="margin-bottom:1.5rem;">
+                            <h3>Upload printer folder</h3>
+
+                            <div class="input-group" style="margin-bottom:0.75rem;">
+                                <label>Folder name</label>
+                                <input @bind="newPrinterFolderName"
+                                       placeholder="e.g. HP-LaserJet-Configs" />
+                            </div>
+
+                            @* multiple = pick many files; browser sends them one by one to the server *@
+                            <InputFile OnChange="OnPrinterFilesSelected" multiple />
+
+                            @if (selectedPrinterFiles.Count > 0)
+                            {
+                                <small>@selectedPrinterFiles.Count file(s) selected</small>
+                            }
+
+                            <br />
+                            <button class="primary-btn"
+                                    style="margin-top:0.75rem;"
+                                    @onclick="UploadPrinterFolderAsync"
+                                    disabled="@printerUploadBusy">
+                                @(printerUploadBusy ? printerMessage : "Save folder")
+                            </button>
+                        </div>
+                    }
+
+                    @if (printersLoading)
+                    {
+                        <div class="loading">Loading printer folders...</div>
+                    }
+                    else if (printerFolders.Count == 0)
+                    {
+                        <div class="empty">No printer folders yet. Click "+ Upload Folder" to add one.</div>
+                    }
+                    else
+                    {
+                        <div class="packages-grid">
+                            @foreach (var folder in printerFolders)
+                            {
+                                <div class="package-card">
+                                    <div class="package-icon">🖨️</div>
+                                    <div class="package-info">
+                                        <h3>@folder.Name</h3>
+                                        <p>@folder.FileCount file(s)</p>
+                                        <small>Created @folder.CreatedAt.ToLocalTime()</small>
+                                    </div>
+                                    <div class="actions">
+                                        @* Open folder → loads files into VIEW 2 ── *@
+                                        <button class="download-btn"
+                                                @onclick="() => OpenPrinterFolderAsync(folder.Id)">
+                                            Open
+                                        </button>
+                                        <button class="delete-btn"
+                                                @onclick="() => DeletePrinterFolderAsync(folder.Id)">
+                                            Delete
+                                        </button>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                }
+                else
+                {
+                    @* ── VIEW 2: Files inside one folder ── *@
+                    <div class="package-header">
+                        <div>
+                            <button class="link-button" @onclick="BackToPrinterFolders">← Back</button>
+                            <h2 style="margin-top:0.5rem;">@selectedPrinterFolderName</h2>
+                        </div>
+
+                        <div class="actions">
+                            @* Download all checked files (opens one tab per file) ── *@
+                            <button class="download-btn"
+                                    @onclick="DownloadSelectedPrinterFiles"
+                                    disabled="@(selectedFileIds.Count == 0)">
+                                Download selected (@selectedFileIds.Count)
+                            </button>
+                        </div>
+                    </div>
+
+                    @if (printerFilesLoading)
+                    {
+                        <div class="loading">Loading files...</div>
+                    }
+                    else if (printerFiles.Count == 0)
+                    {
+                        <div class="empty">This folder has no files.</div>
+                    }
+                    else
+                    {
+                        <div class="notes-grid">
+                            @foreach (var file in printerFiles)
+                            {
+                                <div class="note-card" style="display:flex;align-items:center;gap:0.75rem;width:100%;">
+                                    @* Checkbox state tracked in selectedFileIds HashSet ── *@
+                                    <input type="checkbox"
+                                           checked="@selectedFileIds.Contains(file.Id)"
+                                           @onchange="e => ToggleFileSelection(file.Id, e)" />
+
+                                    <div style="flex:1;  min-width:0; ">
+                                        <strong style="word-break: break-word;">@file.FileName</strong>
+                                        <br />
+                                        <small>Uploaded @file.UploadedAt.ToLocalTime()</small>
+                                       
+                                    </div>
+                                    
+                                    @* Single-file download via API (same pattern as package download) ── *@
+                                    <button class="download-btn" style="flex-shrink:0;"
+                                            @onclick="() => DownloadPrinterFile(file.Id)">
+                                        Download
+                                    </button>
+                                    
+                                </div>
+                            }
+                        </div>
+                    }
+                }
+
+                @* Feedback message for printer actions (success or error) ── *@
+                @if (!string.IsNullOrEmpty(printerMessage))
+                {
+                    <p class="@printerMessageCss">@printerMessage</p>
+                }
+            </div>
+        }
+    }
+</div>
+
+@code {
+    // ── Tab state ───────────────────────────────────────────────────────────
+    private string activeTab = "packages";
+
+    // ── Notes ─────────────────────────────────────────────────────────────────
+    private List<UserNote> notes = new();
+    private string newNote = string.Empty;
+    private string noteMessage = string.Empty;
+
+    // ── Packages ──────────────────────────────────────────────────────────────
+    private List<PackageBundle> packages = new();
+    private bool packagesLoading;
+    private string pkgMessage = string.Empty;
+    private string pkgMessageCss = "success";
+
+    // ── Printers ────────────────────────────────────────────────────────────────
+    private List<PrinterFolder> printerFolders = new();
+    private List<PrinterFile> printerFiles = new();
+
+    private bool printersLoading;
+    private bool printerFilesLoading;
+    private bool printerUploadBusy;
+    private bool showPrinterUploadForm;
+
+    private string newPrinterFolderName = string.Empty;
+    private IReadOnlyList<IBrowserFile> selectedPrinterFiles = Array.Empty<IBrowserFile>();
+
+    private string printerMessage = string.Empty;
+    private string printerMessageCss = "success";
+
+    // Which folder is open (null = show folder list)
+    private Guid? selectedPrinterFolderId;
+    private string selectedPrinterFolderName = string.Empty;
+
+    // Checked files for multi-download
+    private HashSet<Guid> selectedFileIds = new();
+
+    // Upload limits — Blazor Server sends files over SignalR; keep reasonable for v1
+    private const int MaxPrinterFileCount = 250;
+    private const long MaxPrinterFileSize = 50 * 1024 * 1024; // 50 MB per file
+
+    // ── Lifecycle ─────────────────────────────────────────────────────────────
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+            await RestoreSessionAsync();
+    }
+
+    /// <summary>
+    /// Restores session from browser localStorage (same pattern as CreatePackage page).
+    /// </summary>
+    private async Task RestoreSessionAsync()
+    {
+        var stored = await JSRuntime.InvokeAsync<SessionStorageModel?>(
+            "sessionStore.get", SessionState.StorageKey);
+
+        if (stored is null)
+        {
+            if (SessionState.IsExpired)
+            {
+                SessionState.Clear();
+                NavigationManager.NavigateTo("/login");
+            }
+            return;
+        }
+
+        SessionState.TechEmail = stored.TechEmail;
+        SessionState.SessionToken = stored.SessionToken;
+        SessionState.SN = stored.SN;
+        SessionState.ExpiresAt = stored.ExpiresAt;
+
+        if (SessionState.IsExpired)
+        {
+            SessionState.Clear();
+            await JSRuntime.InvokeVoidAsync("sessionStore.remove", SessionState.StorageKey);
+            NavigationManager.NavigateTo("/login");
+            return;
+        }
+
+        await SwitchToPackages();
+        StateHasChanged();
+    }
+
+    // ═══════════════════ NOTES ═══════════════════════════════════════════════
+
+    private async Task LoadNotesAsync()
+    {
+        using var conn = DapperContext.CreateConnection();
+        var result = await conn.QueryAsync<UserNote>(
+            """
+            SELECT * FROM UserNotes
+            WHERE TechEmail = @Email
+            ORDER BY CreatedAt DESC
+            """,
+            new { Email = SessionState.TechEmail });
+        notes = result.ToList();
+    }
+
+    private async Task AddNote()
+    {
+        noteMessage = string.Empty;
+        if (string.IsNullOrWhiteSpace(newNote)) return;
+
+        try
+        {
+            using var conn = DapperContext.CreateConnection();
+            await conn.ExecuteAsync(
+                """
+                INSERT INTO UserNotes (Id, TechEmail, Content, CreatedAt)
+                VALUES (@Id, @TechEmail, @Content, GETUTCDATE())
+                """,
+                new { Id = Guid.NewGuid(), TechEmail = SessionState.TechEmail, Content = newNote.Trim() });
+
+            newNote = string.Empty;
+            noteMessage = "Note saved!";
+            await LoadNotesAsync();
+        }
+        catch (Exception ex)
+        {
+            noteMessage = $"Error: {ex.Message}";
+        }
+
+        StateHasChanged();
+    }
+
+    // ═══════════════════ PACKAGES ═════════════════════════════════════════════
+
+    private async Task SwitchToPackages()
+    {
+        activeTab = "packages";
+        await LoadPackagesAsync();
+        StateHasChanged();
+    }
+
+    private async Task LoadPackagesAsync()
+    {
+        packagesLoading = true;
+        pkgMessage = string.Empty;
+        StateHasChanged();
+
+        packages = await PackageService.GetAllAsync(SessionState.TechEmail);
+        packagesLoading = false;
+    }
+
+    private void DownloadPackage(PackageBundle pkg)
+    {
+        // forceLoad: true = real HTTP GET, hits MapGet in Program.cs
+        var url = $"/api/packages/{pkg.Id}/download?techEmail={Uri.EscapeDataString(SessionState.TechEmail)}";
+        NavigationManager.NavigateTo(url, forceLoad: true);
+    }
+
+    private async Task DeletePackageAsync(Guid bundleId)
+    {
+        pkgMessage = string.Empty;
+        var ok = await PackageService.DeleteAsync(bundleId, SessionState.TechEmail);
+        pkgMessage = ok ? "Package deleted." : "Could not delete package.";
+        pkgMessageCss = ok ? "success" : "error";
+        await LoadPackagesAsync();
+        StateHasChanged();
+    }
+
+    // ═══════════════════ PRINTERS ════════════════════════════════════════════
+
+    /// <summary>Switch tab and load this tech's printer folders from DB.</summary>
+    private async void SwitchToPrinters()
+    {
+        activeTab = "printers";
+        selectedPrinterFolderId = null;
+        printerMessage = string.Empty;
+        await LoadPrinterFoldersAsync();
+        StateHasChanged();
+    }
+
+    private async Task LoadPrinterFoldersAsync()
+    {
+        printersLoading = true;
+        StateHasChanged();
+
+        printerFolders = await PrinterService.GetFoldersAsync(SessionState.TechEmail);
+        printersLoading = false;
+    }
+
+    private void ToggleUploadForm()
+    {
+        showPrinterUploadForm = !showPrinterUploadForm;
+        printerMessage = string.Empty;
+        newPrinterFolderName = string.Empty;
+        selectedPrinterFiles = Array.Empty<IBrowserFile>();
+    }
+
+    /// <summary>Called when user picks files in the file input.</summary>
+    private void OnPrinterFilesSelected(InputFileChangeEventArgs e)
+    {
+        selectedPrinterFiles = e.GetMultipleFiles(MaxPrinterFileCount);
+        printerMessage = string.Empty;
+    }
+
+    /// <summary>
+    /// Upload flow: open streams from browser → PrinterFileUpload list → PrinterService saves to disk + DB.
+    /// </summary>
+    private async Task UploadPrinterFolderAsync()
+    {
+        printerMessage = string.Empty;
+        printerMessageCss = "success";
+
+        if (string.IsNullOrWhiteSpace(newPrinterFolderName))
+        {
+            printerMessage = "Folder name is required.";
+            printerMessageCss = "error";
+            return;
+        }
+
+        if (selectedPrinterFiles.Count == 0)
+        {
+            printerMessage = "Select at least one file.";
+            printerMessageCss = "error";
+            return;
+        }
+
+        printerUploadBusy = true;
+        StateHasChanged();
+
+        var uploads = new List<PrinterFileUpload>();
+        var streamsToDispose = new List<Stream>();
+
+        try
+        {
+            int buffered = 0;
+            foreach (var browserFile in selectedPrinterFiles)
+            {
+                // Buffer the entire file into memory first — this completes the
+                // SignalR transfer before we do any slow disk writes.
+                var ms = new MemoryStream();
+                await browserFile.OpenReadStream(MaxPrinterFileSize).CopyToAsync(ms);
+                ms.Position = 0;
+
+                streamsToDispose.Add(ms);
+
+                uploads.Add(new PrinterFileUpload
+                {
+                    FileName = browserFile.Name,
+                    Content = ms
+                });
+                buffered++;
+                printerMessage = $"Reading files... {buffered}/{selectedPrinterFiles.Count}";
+                StateHasChanged();
+            }
+            printerMessage = "Saving to server...";
+            StateHasChanged();
+            // All files are now buffered in memory — SignalR is free.
+            // Now save to disk (no timeout risk).
+            await PrinterService.CreateFolderWithFilesAsync(
+                SessionState.TechEmail,
+                newPrinterFolderName.Trim(),
+                uploads);
+
+            printerMessage = "Folder uploaded successfully.";
+            showPrinterUploadForm = false;
+            newPrinterFolderName = string.Empty;
+            selectedPrinterFiles = Array.Empty<IBrowserFile>();
+
+            await LoadPrinterFoldersAsync();
+        }
+        catch (Exception ex)
+        {
+            printerMessage = $"Upload failed: {ex.Message}";
+            printerMessageCss = "error";
+        }
+        finally
+        {
+            foreach (var stream in streamsToDispose)
+                await stream.DisposeAsync();
+
+            printerUploadBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>Open a folder and show its files (VIEW 2).</summary>
+    private async Task OpenPrinterFolderAsync(Guid folderId)
+    {
+        printerMessage = string.Empty;
+        selectedFileIds.Clear();
+
+        var folder = await PrinterService.GetFolderAsync(folderId, SessionState.TechEmail);
+        if (folder is null)
+        {
+            printerMessage = "Folder not found.";
+            printerMessageCss = "error";
+            return;
+        }
+
+        selectedPrinterFolderId = folderId;
+        selectedPrinterFolderName = folder.Name;
+
+        printerFilesLoading = true;
+        StateHasChanged();
+
+        printerFiles = await PrinterService.GetFilesAsync(folderId, SessionState.TechEmail);
+        printerFilesLoading = false;
+        StateHasChanged();
+    }
+
+    private void BackToPrinterFolders()
+    {
+        selectedPrinterFolderId = null;
+        selectedPrinterFolderName = string.Empty;
+        printerFiles.Clear();
+        selectedFileIds.Clear();
+        printerMessage = string.Empty;
+    }
+
+    private async Task DeletePrinterFolderAsync(Guid folderId)
+    {
+        printerMessage = string.Empty;
+        var ok = await PrinterService.DeleteFolderAsync(folderId, SessionState.TechEmail);
+        printerMessage = ok ? "Folder deleted." : "Could not delete folder.";
+        printerMessageCss = ok ? "success" : "error";
+        await LoadPrinterFoldersAsync();
+        StateHasChanged();
+    }
+
+    /// <summary>Toggle a file in/out of the selected set for multi-download.</summary>
+    private void ToggleFileSelection(Guid fileId, ChangeEventArgs e)
+    {
+        var isChecked = e.Value is bool b && b;
+
+        if (isChecked)
+            selectedFileIds.Add(fileId);
+        else
+            selectedFileIds.Remove(fileId);
+    }
+
+    /// <summary>
+    /// Download one file via Minimal API in Program.cs.
+    /// Same idea as package download — forceLoad triggers browser file save.
+    /// </summary>
+    private void DownloadPrinterFile(Guid fileId)
+    {
+        var url = $"/api/printers/files/{fileId}/download?techEmail={Uri.EscapeDataString(SessionState.TechEmail)}";
+        NavigationManager.NavigateTo(url, forceLoad: true);
+    }
+
+    /// <summary>
+    /// Download multiple selected files — opens one browser tab per file.
+    /// (Later you can replace this with a server-side zip of selected files.)
+    /// </summary>
+    private async Task DownloadSelectedPrinterFiles()
+    {
+        if (selectedFileIds.Count == 0) return;
+
+        foreach (var fileId in selectedFileIds)
+        {
+            var url = $"/api/printers/files/{fileId}/download?techEmail={Uri.EscapeDataString(SessionState.TechEmail)}";
+            await JSRuntime.InvokeVoidAsync("open", url, "_blank");
+        }
+
+        printerMessage = $"Started download for {selectedFileIds.Count} file(s).";
+        printerMessageCss = "success";
+        selectedFileIds.Clear();
+        StateHasChanged();
+    }
+
+    // ═══════════════════ LOGOUT ══════════════════════════════════════════════
+
+    private async Task Logout()
+    {
+        using var conn = DapperContext.CreateConnection();
+        await conn.ExecuteAsync(
+            "UPDATE SCActiveSessions SET ExpiresAt = GETUTCDATE() WHERE SessionToken = @Token",
+            new { Token = SessionState.SessionToken });
+
+        SessionState.Clear();
+        await JSRuntime.InvokeVoidAsync("sessionStore.remove", SessionState.StorageKey);
+        NavigationManager.NavigateTo("/login");
+    }
+
+    // ── Matches JSON shape saved in sessionStorage.js ─────────────────────────
+    private sealed class SessionStorageModel
+    {
+        public string TechEmail { get; set; } = string.Empty;
+        public string SessionToken { get; set; } = string.Empty;
+        public string SN { get; set; } = string.Empty;
+        public DateTime ExpiresAt { get; set; }
+    }
+}

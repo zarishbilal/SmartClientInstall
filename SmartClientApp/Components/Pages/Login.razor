@@ -1,0 +1,112 @@
+﻿@page "/"
+@rendermode InteractiveServer
+@*
+    Login.razor
+    ──────────────────────────────────────────────────────────────────────
+    PURPOSE:
+        This is the entry point for the Tech Portal application.
+        Technicians arriving at a dealership site will use this page
+        to authenticate before accessing any tools or files.
+
+    AUTHENTICATION FLOW:
+        The tech can authenticate in one of two ways:
+        1. Enter the site SN → system looks up assigned tech → sends PIN to their email
+        2. Enter their own email directly → system validates email → sends PIN
+
+        Once the PIN is received and entered, the system verifies it
+        and creates an active session with tech details (name, SN,
+        dealership, date) which are carried through the rest of the app.
+
+    NAVIGATION:
+        → On successful PIN verification: redirects to Dashboard
+        → On failure: shows error message inline
+
+    DEPENDENCIES:
+        - Login.razor.cs (code behind, handles all logic)
+        - AuthService.cs (handles PIN generation and verification) [TODO]
+        - SessionInfo.cs (holds session variables after login) [TODO]
+    ──────────────────────────────────────────────────────────────────────
+*@
+
+@page "/login"
+
+@* ── Main container ── *@
+<div class="login-page">
+    <div class="login-card">
+
+    @* ── Page title ── *@
+    <h2>Smart Client Installation</h2>
+    <p class="login-subtitle">Sign in to access your tools and downloads.</p>
+
+    @* ── Step 1: Show SN and email inputs before PIN is sent ── *@
+    @if (!pinSent)
+    {
+        @* ── SN input path ── *@
+        <div class="input-group">
+            <label>Enter Site SN</label>
+            <input type="text" @bind="SN" placeholder="e.g. 7806" />
+        </div>
+
+        @* ── Divider between the two login options ── *@
+        <div class="divider">── or ──</div>
+
+        @* ── Email input path ── *@
+        <div class="input-group">
+            <label>Enter Your Email</label>
+            <input type="email" @bind="email" placeholder="you@company.com" />
+        </div>
+
+        @* ── Triggers PIN generation and sends to tech email ── *@
+        <div class="login-actions">
+            <button type="button" @onclick="SendPin">Send PIN</button>
+        </div>
+
+        @* ── Existing PIN login path ── *@
+        <div class="divider">── already have a PIN? ──</div>
+        <div class="input-group">
+            <label>Enter PIN</label>
+            <input type="text" @bind="pin" placeholder="6 digit PIN" />
+        </div>
+        <div class="login-actions">
+            <button type="button" @onclick="VerifyPin">Verify PIN</button>
+        </div>
+    }
+
+    @* ── Step 2: Show PIN input after PIN has been sent ── *@
+    @if (pinSent)
+    {
+        @* ── PIN entry field ── *@
+        <div class="input-group">
+            <label>Enter PIN sent to your email</label>
+            <input type="text" @bind="pin" placeholder="6 digit PIN" />
+        </div>
+
+        @* ── Triggers PIN verification and session creation ── *@
+        <div class="login-actions">
+            <button type="button" @onclick="VerifyPin">Verify PIN</button>
+        </div>
+    }
+
+    @* ── Error message shown on validation failure or wrong PIN ── *@
+    @if (!string.IsNullOrEmpty(errorMessage))
+    {
+        <p class="error">@errorMessage</p>
+    }
+
+    @* ── Recover PIN link shown when an active PIN already exists ── *@
+    @if (showRecoverPin)
+    {
+        <p class="recover-pin">
+            Didn't get it? <button type="button" class="link-button" @onclick="RecoverPin">Recover your PIN</button>
+        </p>
+    }
+
+    @* ── Success message shown after PIN sent or verified ── *@
+    @if (!string.IsNullOrEmpty(successMessage))
+    {
+        <p class="success">@successMessage</p>
+    }
+
+
+    </div>
+</div>

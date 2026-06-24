@@ -1,0 +1,365 @@
+@page "/packages/create"
+@rendermode InteractiveServer
+@inject SmartClientApp.Services.SessionState SessionState
+@inject SmartClientApp.Services.PackageService PackageService
+@inject NavigationManager NavigationManager
+@inject IJSRuntime JSRuntime
+@using SmartClientApp.Models
+
+
+<div class="create-wrapper">
+
+
+    @if (!SessionState.IsAuthenticated || SessionState.IsExpired)
+    {
+
+        <div class="auth-card">
+
+            <h2>Session Expired</h2>
+
+            <p>
+                Please <a href="/login">login</a> again.
+            </p>
+
+        </div>
+
+    }
+    else
+    {
+
+
+        <div class="create-card">
+
+
+            <div class="create-header">
+
+                <div class="icon-box">
+                    📦
+                </div>
+
+                <div>
+
+                    <h1>Create Package</h1>
+
+                    <p>
+                        Create a package and add your site information.
+                    </p>
+
+                </div>
+
+
+            </div>
+
+
+
+
+            <div class="pkg-form">
+
+
+                <div class="input-group">
+
+                    <label>
+                        Package Name
+                    </label>
+
+
+                    <input @bind="packageName"
+                           placeholder="Toyota-May2026" />
+
+                </div>
+
+
+
+                <div class="divider"></div>
+
+
+                <div class="section-title">
+
+                    <h2>
+                        Sites
+                    </h2>
+
+                    <span>
+                        @sites.Count site(s)
+                    </span>
+
+                </div>
+
+
+
+
+                @for (var i = 0; i < sites.Count; i++)
+                {
+
+                    var index = i;
+                    var site = sites[index];
+
+
+                    <div class="site-card">
+
+
+                        <div class="site-header">
+
+
+                            <h3>
+                                🌐 Site @(index + 1)
+                            </h3>
+
+
+                            @if (sites.Count > 1)
+                            {
+
+                                <button class="remove-btn"
+                                        @onclick="() => RemoveSite(index)">
+
+                                    Remove
+
+                                </button>
+
+                            }
+
+
+                        </div>
+
+
+
+                        <div class="input-group">
+
+                            <label>
+                                Organization Name
+                            </label>
+
+
+                            <input value="@site.OrganizationName"
+                                   @oninput="e => site.OrganizationName = e.Value?.ToString() ?? string.Empty"
+                                   placeholder="TOYOTA CANADA INC" />
+
+                        </div>
+
+
+
+
+                        <div class="input-group">
+
+
+                            <label>
+                                Serial Number
+                            </label>
+
+
+                            <input value="@site.SerialNumber"
+                                   @oninput="e => site.SerialNumber = e.Value?.ToString() ?? string.Empty"
+                                   placeholder="3439" />
+
+
+                        </div>
+
+
+
+
+                        <div class="input-group">
+
+
+                            <label>
+                                Environment Info
+                            </label>
+
+
+                            <textarea rows="5"
+                                      value="@site.EnvironmentInfo"
+                                      @oninput="e => site.EnvironmentInfo = e.Value?.ToString() ?? string.Empty"
+                                      placeholder="Paste EnvironmentInfo block here">
+            </textarea>
+
+
+                        </div>
+
+
+
+                    </div>
+
+                }
+
+
+
+                <button class="add-site-btn"
+                        @onclick="AddSite">
+
+                    + Add Another Site
+
+                </button>
+
+
+
+
+                @if (!string.IsNullOrEmpty(errorMessage))
+                {
+
+                    <p class="error">
+                        @errorMessage
+                    </p>
+
+                }
+
+
+                @if (!string.IsNullOrEmpty(successMessage))
+                {
+
+                    <p class="success">
+                        @successMessage
+                    </p>
+
+                }
+
+
+
+
+
+                <div class="bottom-actions">
+
+
+                    <button class="create-btn"
+                            @onclick="CreateAsync"
+                            disabled="@isBusy">
+
+
+                        @(isBusy ? "Creating..." : "Create Package")
+
+
+                    </button>
+
+
+
+
+                    <button class="back-btn"
+                            @onclick='() => NavigationManager.NavigateTo("/dashboard")'>
+
+
+                        ← Dashboard
+
+
+                    </button>
+
+
+                </div>
+
+
+
+            </div>
+
+
+        </div>
+
+
+    }
+
+
+</div>
+
+@code {
+    private string packageName = string.Empty;
+    private List<PackageSite> sites = [new PackageSite()];
+
+    private string errorMessage   = string.Empty;
+    private string successMessage = string.Empty;
+    private bool   isBusy;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+            await RestoreSessionAsync();
+    }
+
+    private async Task RestoreSessionAsync()
+    {
+        var stored = await JSRuntime.InvokeAsync<SessionStorageModel?>(
+            "sessionStore.get", SmartClientApp.Services.SessionState.StorageKey);
+
+        if (stored is null)
+        {
+            NavigationManager.NavigateTo("/login");
+            return;
+        }
+
+        SessionState.TechEmail    = stored.TechEmail;
+        SessionState.SessionToken = stored.SessionToken;
+        SessionState.SN           = stored.SN;
+        SessionState.ExpiresAt    = stored.ExpiresAt;
+
+        if (SessionState.IsExpired)
+        {
+            SessionState.Clear();
+            await JSRuntime.InvokeVoidAsync("sessionStore.remove",
+                SmartClientApp.Services.SessionState.StorageKey);
+            NavigationManager.NavigateTo("/login");
+            return;
+        }
+
+        StateHasChanged();
+    }
+
+    private void AddSite() => sites.Add(new PackageSite());
+
+    private void RemoveSite(int index)
+    {
+        if (sites.Count > 1)
+            sites.RemoveAt(index);
+    }
+
+    private async Task CreateAsync()
+    {
+        errorMessage   = string.Empty;
+        successMessage = string.Empty;
+
+        if (string.IsNullOrWhiteSpace(packageName))
+        {
+            errorMessage = "Package name is required.";
+            return;
+        }
+
+        foreach (var (site, i) in sites.Select((s, i) => (s, i)))
+        {
+            if (string.IsNullOrWhiteSpace(site.OrganizationName))
+            { errorMessage = $"Site {i + 1}: Organization Name is required."; return; }
+
+            if (string.IsNullOrWhiteSpace(site.SerialNumber))
+            { errorMessage = $"Site {i + 1}: Serial Number is required."; return; }
+
+            if (string.IsNullOrWhiteSpace(site.EnvironmentInfo))
+            { errorMessage = $"Site {i + 1}: Environment Info is required."; return; }
+        }
+
+        isBusy = true;
+        StateHasChanged();
+
+        try
+        {
+            await PackageService.CreateAsync(
+                SessionState.TechEmail,
+                packageName.Trim(),
+                sites);
+
+            successMessage = "Package created! Redirecting…";
+            StateHasChanged();
+            await Task.Delay(900);
+            NavigationManager.NavigateTo("/dashboard");
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Error: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private sealed class SessionStorageModel
+    {
+        public string   TechEmail    { get; set; } = string.Empty;
+        public string   SessionToken { get; set; } = string.Empty;
+        public string   SN           { get; set; } = string.Empty;
+        public DateTime ExpiresAt    { get; set; }
+    }
+}
